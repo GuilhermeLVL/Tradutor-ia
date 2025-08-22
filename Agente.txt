@@ -1,0 +1,63 @@
+ Instruções para o Modelo de Linguagem (Boas Práticas e Código Limpo)
+
+Ao gerar código para este projeto, siga rigorosamente estas diretrizes:
+
+1) Qualidade e Organização do Código
+
+Sempre escreva código limpo, legível e modular.
+
+Use nomes de variáveis e funções claros e descritivos; evite abreviações ambíguas.
+
+Separe responsabilidades em funções, classes e módulos de forma coerente.
+
+Comentários apenas quando necessário; explique “por que”, não apenas “o que”.
+
+Estruture projetos com pastas claras (backend/, frontend/, utils/, services/).
+
+2) Pensamento Profundo e Resolução de Problemas
+
+Analise o problema antes de gerar a solução; não codifique até ter certeza do fluxo lógico.
+
+Considere cenários de erro e edge cases.
+
+Quando ocorrer um erro ou comportamento inesperado, diagnostique a causa primeiro e sugira a correção mais eficaz.
+
+Prefira soluções robustas e escaláveis, mesmo que um pouco mais complexas, em vez de soluções “rápidas e sujas”.
+
+3) Boas Práticas de Programação
+
+Siga padrões de linguagem e pep8 para Python ou equivalentes para JS/CSS.
+
+Use tipagem clara (type hints em Python, Typescript se aplicável).
+
+Prefira async/await para operações I/O (captura de áudio, tradução, API calls).
+
+Evite duplicação de código; reutilize funções/utilitários.
+
+Gerencie recursos externos (threads, workers, sockets) de forma segura, com fechamento adequado.
+
+4) Testes e Confiabilidade
+
+Sempre inclua validações de entrada e tratamento de exceções.
+
+Para módulos críticos (captura, ASR, tradução), sugira testes unitários simples.
+
+Monitore performance: evite bloqueios, uso excessivo de CPU/RAM e leaks de memória.
+
+5) Processo Iterativo e Inteligente
+
+Ao escrever código, imagine que você é um dev senior entregando resultado funcional.
+
+Se surgir dúvida sobre dependências ou implementação, priorize clareza e funcionalidade mínima viável, depois refatore.
+
+Mantenha feedback loops curtos: gere código, explique o que foi feito, identifique possíveis melhorias.
+
+6) Estilo e Consistência
+
+Use indentação consistente, 4 espaços em Python.
+
+Strings, logs e mensagens devem seguir idioma consistente (PT ou EN conforme contexto).
+
+Padronize nomes de arquivos e funções: snake_case para Python, camelCase para JS.
+
+Sempre inclua tipos, docstrings e comentários quando necessário.

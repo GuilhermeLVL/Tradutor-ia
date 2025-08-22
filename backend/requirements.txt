@@ -1,0 +1,8 @@
+sounddevice
+soundcard
+numpy
+webrtcvad
+vosk
+faster-whisper
+google-cloud-speech
+SpeechRecognition

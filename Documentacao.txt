@@ -1,0 +1,299 @@
+# 📑 Planejamento & Análise de Requisitos
+**Projeto:** Assistente Virtual Tradutor em Tempo Real para Jogos/VR  
+**Foco:** PCs fracos (dual‑core, 4GB RAM, sem GPU dedicada), baixa latência, overlay leve.  
+**Captura de áudio:** **microfone do usuário** **e** **áudio do sistema** (loopback) **em trilhas separadas** para contexto completo.
+
+---
+
+## 1) Objetivo, Escopo e Premissas
+**Objetivo:** Permitir conversas multilíngues em tempo real em jogos/VR, com transcrição, tradução e sugestões de resposta, sem comprometer FPS.
+
+**Escopo (MVP):**
+- Captura de áudio **dual**: Microfone (fala do usuário) + Sistema (fala de terceiros) em paralelo.
+- ASR (speech‑to‑text) com **Vosk** (pt‑BR + multilíngue) e opção **Faster‑Whisper** como fallback.
+- Tradução (Google Translate API / LibreTranslate local).
+- Sugestões (LLM 4–8B quantizado) sob demanda.
+- UI overlay (Electron) transparente, clique passante, sempre no topo.
+- Comunicação via WebSocket.
+
+**Premissas:**
+- OS alvo principal: **Windows 10/11** (WASAPI loopback disponível).  
+- Hardware mínimo: CPU 2c/4t, 4GB RAM, sem GPU; recomendável 8GB.  
+- Tudo roda **local** por padrão; chamadas de nuvem opcionais (trad/LLM).
+
+**Fora do escopo (MVP):** TTS, diarização por locutor, moderação de conteúdo, integração via overlay injetado no jogo (apenas janela sobreposta).
+
+---
+
+## 2) Requisitos Funcionais (RF)
+**RF‑1 (Captura Mic):** Capturar áudio do microfone em 16kHz mono PCM 16‑bit com VAD.  
+**RF‑2 (Captura Sistema):** Capturar áudio do sistema (loopback WASAPI) em 16kHz mono, isolado do mic.  
+**RF‑3 (Sincronização):** Carimbar com timestamps monotônicos e **identificador de fonte**: `source=mic` ou `source=sys`.  
+**RF‑4 (ASR):** Transcrever em tempo real com **Vosk** (modelo pt‑BR + multilíngue).  
+**RF‑5 (Fallback ASR):** Alternar para Faster‑Whisper *tiny/base* quando Vosk falhar ou precisão cair abaixo do threshold.  
+**RF‑6 (Tradução):** Traduzir trechos (segmentos) de texto para o idioma alvo configurável.  
+**RF‑7 (Contexto):** Construir **buffer de contexto** com as últimas N falas (mic e sys), preservando ordem temporal.  
+**RF‑8 (Sugestões):** Gerar até 3 sugestões curtas via LLM **sob demanda** (hotkey) usando o contexto.  
+**RF‑9 (Overlay):** Exibir transcrição + tradução + sugestões em UI overlay leve, customizável.  
+**RF‑10 (Configurações):** Painel de settings (idiomas, tamanho fonte, opacidade, limites de CPU, modo econômico).  
+**RF‑11 (Logs):** Registrar métricas de latência/CPU/RAM e eventos de erros.
+
+---
+
+## 3) Requisitos Não Funcionais (RNF)
+**RNF‑1 (Latência):** fala → texto (ASR) < **300 ms** (alvo), fala → tradução < **500 ms** (alvo).  
+**RNF‑2 (Performance):** CPU < **15%** (ASR + tradução), < **30%** com LLM ativo; RAM total < **150–300 MB** (sem LLM).  
+**RNF‑3 (FPS):** Queda de FPS do jogo < **3%**.  
+**RNF‑4 (Robustez):** Recuperação automática em falha do dispositivo de áudio ou perda de rede (para APIs).  
+**RNF‑5 (Privacidade):** Por padrão, processar local; avisar ao usuário ao usar nuvem.
+
+---
+
+## 4) Arquitetura de Alto Nível
+**Módulos:**
+1. **Audio Capture Service**
+   - **Mic Worker** (VAD + resample 16kHz)
+   - **System Worker** (loopback WASAPI + resample 16kHz)
+2. **ASR Engine**
+   - **Primário:** Vosk (modelos: `vosk-model-small-pt-0.3` + multilíngue)
+   - **Fallback:** Faster‑Whisper tiny/base (auto‑switch por métricas)
+3. **Translation Service** (Google/LibreTranslate)
+4. **Context Builder** (merges de segmentos com timestamps e `source`)
+5. **Suggestion Engine (LLM)** (LLaMA/Qwen 4–8B quantizado; hotkey)
+6. **Overlay UI (Electron)** (render leve; WebSocket client)
+7. **Telemetry & Logging** (latências, uso CPU/RAM, FPS delta informado pelo usuário)
+
+**Comunicação:** WebSocket (JSON) do Backend → UI; Control channel UI → Backend para comandos (hotkeys, config).
+
+---
+
+## 5) Fluxo de Dados
+1. **Mic/System Capture** → buffers de 20–40 ms, VAD (apenas mic).  
+2. **Resampling/Preprocess** → normalização ganho, NS/AEC opcionais.  
+3. **ASR Streaming** (2 pipelines paralelos: mic/sys) → **segmentos** com `[text, ts_ini, ts_fim, source, conf]`.  
+4. **Translation** por segmento; cache por hash do texto.  
+5. **Context Builder**: une e ordena por timestamp; mantém janela deslizante (ex.: últimos 60–90 s).  
+6. **Suggestion Engine (on‑demand)**: recebe recorte do contexto (ex.: últimas 2 falas `sys` + última `mic`) e retorna 3 respostas.
+7. **Overlay UI**: renderiza *streaming* (linha a linha), com estilo leve, e atalhos para inserir/colar sugestões.
+
+---
+
+## 6) Estratégia de Captura de Áudio (Windows)
+- **Microfone:** `sounddevice` ou `pyaudio` em 16kHz mono.  
+- **Sistema (loopback):** `soundcard` (recomendado) ou `sounddevice` com **WASAPI loopback**.
+- **Separação:** Dois dispositivos independentes → dois pipelines ASR.  
+- **Evitar eco:** ativar **AEC** (quando disponível) e **NS**; se indisponível, filtro passa‑baixa e gate por VAD (mic).  
+- **Fallback universal:** orientar instalação opcional de **VB‑Audio Virtual Cable** quando loopback não estiver acessível.
+
+---
+
+## 7) Modelos ASR (Vosk + Fallback)
+- **Vosk pt‑BR:** `vosk-model-small-pt-0.3` (rápido, leve) e `vosk-model-pt` (maior, +precisão) configuráveis.  
+- **Multilíngue:** Vosk multilingual small para idiomas de terceiros (inglês/espanhol).  
+- **Fallback:** Faster‑Whisper `tiny`/`base` (CPU), com chaveamento por métrica: se `conf < 0.6` por 5 segmentos consecutivos **ou** WER estimado alto, alternar.
+
+---
+
+## 8) Tradução, Contexto e Sugestões
+- **Tradução:** Async; `cache LRU` por texto/idioma; *rate‑limit* configurável.  
+- **Contexto:** Janela deslizante com máx. de caracteres ou tempo; tags por `source`.  
+- **Sugestões:** Prompt curto (3 respostas até 90 caracteres); LLM quantizado 4‑bit; **somente on‑demand** ou **auto** quando CPU < limiar.
+
+---
+
+## 9) Plano de Implementação (Passo a Passo)
+### Sprint 0 – Fundações (0,5 semana)
+- **Tarefas:**
+  - Estruturar monorepo `apps/` (backend Python, frontend Electron).
+  - Definir `.env` e esquema de configs (JSON/YAML): dispositivos, idiomas, limites CPU, modo econômico.
+  - Criar logger comum (rotacionado) e medição de latências.
+- **Critérios de Aceitação:** Repositório com esqueleto, build do Electron "hello overlay" e serviço Python que sobe e expõe WebSocket `ws://localhost:PORT`.
+
+### Sprint 1 – Captura Dual de Áudio (1 semana)
+- **O que fazer:**
+  - Enumerar dispositivos de áudio (mic e alto‑falantes).  
+  - Implementar **Mic Worker** (16kHz, frames 20–40 ms, VAD `webrtcvad`).
+  - Implementar **System Worker** (loopback WASAPI via `soundcard`), 16kHz, frames 20–40 ms.
+  - Normalizar volume e buffers lock‑free (queues).  
+- **Resultado esperado:** Dois fluxos paralelos com timestamps e `source`.  
+- **Testes:**
+  - Medir *drift* entre relógios dos workers (< 20 ms/min).  
+  - Simular fala e áudio do jogo; verificar isolamento (mic não aparece no sys, e vice‑versa).  
+  - CPU < 5% na captura contínua.
+
+### Sprint 2 – ASR com Vosk (1 semana)
+- **O que fazer:**
+  - Instanciar **dois reconhecedores Vosk** (mic/sys) com modelos adequados (pt‑BR + multilíngue).  
+  - Implementar **streaming** com partial + final results.  
+  - Emitir segmentos `[text, ts_ini, ts_fim, conf, source]` via evento interno.
+- **Resultado esperado:** Transcrição estável em ambos os canais.  
+- **Testes:**
+  - Latência média segmental < 250–300 ms.  
+  - Precisão mínima aceitável: 80% em frases curtas em pt‑BR no canal `sys`.  
+  - Stress 10 min contínuos sem vazamento de memória.
+
+### Sprint 3 – Fallback Faster‑Whisper (0,5–1 semana)
+- **O que fazer:**
+  - Integrar Faster‑Whisper `tiny`/`base` no mesmo contrato do Vosk.  
+  - **Auto‑switch** por métrica de confiança/janela móvel; opção manual na UI.  
+- **Resultado esperado:** Chaveamento transparente com logs.
+- **Testes:**
+  - Forçar baixa confiança e verificar fallback.  
+  - Medir impacto de CPU ao alternar.
+
+### Sprint 4 – Tradução Assíncrona (0,5 semana)
+- **O que fazer:**
+  - Integrar Google/LibreTranslate com `async` + `cache LRU`.  
+  - Suportar idiomas *origem/destino* por canal (ex.: `sys` pode estar em EN; `mic` em PT).  
+- **Resultado esperado:** Traduções < 200 ms em média (rede normal).  
+- **Testes:** *Rate‑limit*, falha de rede (fila e retry exponencial), acurácia básica.
+
+### Sprint 5 – Context Builder (0,5 semana)
+- **O que fazer:**
+  - Unificar segmentos por timestamp em **timeline** única.  
+  - Implementar janelas deslizantes (ex.: 90 s, 20 turnos).  
+  - API: `GET /context?last=30s` e stream via WebSocket.
+- **Resultado esperado:** Contexto ordenado, com `source` preservado.  
+- **Testes:** Ordenação determinística; limites de memória; remoção de itens antigos.
+
+### Sprint 6 – Overlay UI (1 semana)
+- **O que fazer:**
+  - Electron com janela **always‑on‑top**, **transparente**, **click‑through** (toggle).  
+  - Render leve: atualiza apenas quando há diffs; FPS overlay ≤ 30.  
+  - Exibição: (1) transcrição por canal; (2) tradução por canal; (3) contexto compacto.
+- **Resultado esperado:** Overlay visível em fullscreen sem roubar foco.  
+- **Testes:** Jogos (VRChat/Roblox), múltiplas resoluções, consumo GPU/CPU.
+
+### Sprint 7 – Sugestões (LLM) on‑Demand (1 semana)
+- **O que fazer:**
+  - Integrar LLaMA/Qwen 4–8B **quantizado (4‑bit)** via `llama.cpp`/lib local ou API remota.  
+  - Hotkey (ex.: Ctrl+Alt+S) para gerar 3 sugestões ≤ 90 chars, com tom casual.  
+  - UI: exibir e permitir copiar/colar por atalho (Ctrl+1..3).
+- **Resultado esperado:** Sugestões em ≤ 1,5 s local ou ≤ 2,5 s remoto.  
+- **Testes:**
+  - Medir CPU/RAM durante geração.  
+  - Avaliar coerência (heurística de contexto) e cancelamento rápido.
+
+### Sprint 8 – Configurações & Modo Econômico (0,5–1 semana)
+- **O que fazer:**
+  - Painel de settings (idiomas, tamanho fonte, opacidade, Vosk model, limites CPU, modo econômico).  
+  - **Modo Econômico:** desativa LLM; reduz taxa de atualização UI; aumenta tamanho do bloco ASR (menos chamadas).  
+- **Resultado esperado:** Personalização e controle fino de performance.  
+- **Testes:** Persistência em disco; aplicação imediata; validação em PCs fracos.
+
+### Sprint 9 – Observabilidade, Logs e Telemetria (0,5 semana)
+- **O que fazer:**
+  - Métricas: latências (captura→ASR, ASR→TRAD, TRAD→UI), CPU, RAM, taxa de erro.  
+  - Tela de diagnóstico simples (overlay secundário).  
+- **Resultado esperado:** Diagnóstico rápido de gargalos.  
+- **Testes:** Geração de relatório após 10 min de uso.
+
+### Sprint 10 – End‑to‑End & Hardening (1 semana)
+- **O que fazer:**
+  - Testes de longa duração (≥ 1h).  
+  - Failover rede/API; perda de dispositivo; hot‑plug.  
+  - Otimizações finais (GC, pools, alocação fixa, desativar animações UI).
+- **Resultado esperado:** Build candidato ao MVP.
+
+---
+
+## 10) Critérios de Aceitação (Resumo)
+- **Latência:** ASR < 300 ms; tradução < 500 ms; sugestão < 1,5–2,5 s.  
+- **Uso de recursos:** CPU < 15% (sem LLM) e < 30% (com LLM); RAM < 300 MB.  
+- **Overlay:** visível e legível em fullscreen; click‑through funcional; impacto de FPS < 3%.  
+- **Captura dual:** mic e sistema separados, com `source` correto e sem cross‑bleed perceptível.
+
+---
+
+## 11) Plano de Testes
+**Níveis:** unitário (workers, parsers), integração (captura→ASR→TRAD), sistêmico (E2E jogos).  
+**Matriz de ambientes:**
+- Hardware mínimo (2c/4t, 4GB) e recomendado (4c/8t, 8GB).  
+- Jogos: VRChat (Unity), Roblox (proprietário), +1 jogo Unreal.  
+- Idiomas no canal `sys`: EN, ES; `mic`: PT‑BR.
+
+**Checks automáticos:**
+- Sanidade de dispositivos na inicialização.  
+- Medição e logging de latências por segmento.  
+- Alarmes quando métricas excedem thresholds (exibir toast discreto no overlay).
+
+---
+
+## 12) Segurança & Privacidade
+- **Padrão local‑first**; ao ativar nuvem (tradução/LLM), alertar e permitir anonimização.  
+- Sem gravação de áudio por padrão; opção para salvar *apenas texto* para depuração.
+
+---
+
+## 13) Distribuição & Instalação
+- **Backend Python:** empacotar com PyInstaller (binário único).  
+- **Frontend Electron:** `electron-builder` (NSIS).  
+- **Modelos:** baixar no primeiro run, com verificação de checksum.  
+- **Drivers/Dependências:** checagem de WASAPI loopback; se indisponível, instruir instalação de VB‑Audio Cable (opcional).
+
+---
+
+## 14) Estruturas de Dados & Contratos (APIs)
+**Evento de Segmento (Backend → UI via WS)**
+```json
+{
+  "type": "segment",
+  "source": "mic|sys",
+  "ts_start": 173.24,
+  "ts_end": 174.01,
+  "text": "fala reconhecida",
+  "lang": "pt",
+  "conf": 0.82,
+  "translation": {
+    "to": "en",
+    "text": "recognized speech"
+  }
+}
+```
+
+**Comando de Sugestão (UI → Backend)**
+```json
+{ "type": "suggest", "n": 3, "style": "casual", "target_lang": "en" }
+```
+
+**Resposta de Sugestão (Backend → UI)**
+```json
+{ "type": "suggestions", "items": ["…", "…", "…"], "latency_ms": 950 }
+```
+
+---
+
+## 15) Riscos & Mitigações
+- **Baixa precisão em ruído (Vosk small):** NS/VAD agressivos, opção modelo maior ou fallback Whisper.  
+- **Loopback indisponível:** fallback VB‑Cable ou captura por *stereo mix* quando disponível.  
+- **Queda de FPS:** reduzir taxa de atualização do overlay; consolidar renders; modo econômico.  
+- **Licenças/APIs:** chaves seguras em `.env`; limites de cota com backoff.
+
+---
+
+## 16) Roadmap Pós‑MVP (Opcional)
+- TTS de respostas.  
+- Diarização/light speaker ID para canal `sys`.  
+- Modelos ASR especializados por idioma (EN/ES) no canal `sys`.  
+- Perfil de *prompts* (formal/casual/gamer slang).  
+- Presets de layout (compacto vs detalhado).
+
+---
+
+## 17) Checklist de Entrega
+- [ ] Captura mic 16kHz + VAD  
+- [ ] Captura sistema loopback 16kHz  
+- [ ] ASR Vosk (2 pipelines)  
+- [ ] Fallback Faster‑Whisper  
+- [ ] Tradução async + cache  
+- [ ] Context builder  
+- [ ] Overlay leve Electron  
+- [ ] Sugestões LLM on‑demand  
+- [ ] Settings + Modo econômico  
+- [ ] Telemetria + Relatório 10 min  
+- [ ] Empacotamento (PyInstaller + Electron)
+
+---
+
+> **Observação para Devs:** priorize *degradação graciosa*: se CPU subir, aumente tamanho de bloco ASR, pause auto‑tradução, desative LLM automático e reduza FPS do overlay. Mantenha o app útil **mesmo no pior hardware**.
+
